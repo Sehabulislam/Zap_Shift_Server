@@ -8,6 +8,17 @@ const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
 const crypto = require("crypto");
 
+// token verify firebase admin
+const admin = require("firebase-admin");
+
+const serviceAccount = require("./zapshift-100-firebase-adminsdk.json");
+const { access } = require("fs");
+
+admin.initializeApp({
+  credential: admin.credential.cert(serviceAccount),
+});
+
+//trackingId function
 function generateTrackingId() {
   const prefix = "PRCL";
   const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -20,8 +31,29 @@ function generateTrackingId() {
 app.use(express.json());
 app.use(cors());
 
+//JWT token verify
+const verifyFBToken = async (req, res, next) => {
+  // console.log("headers in the middleware", req.headers.authorization);
+  const token = req.headers.authorization;
+
+  if (!token) {
+    return res.status(401).send({ message: "unauthorized access" });
+  }
+  try {
+    const idToken = token.split(" ")[1];
+    const decoded = await admin.auth().verifyIdToken(idToken);
+    console.log("decoded in the token", decoded);
+    req.decoded_email = decoded.email;
+    next();
+  } catch (error) {
+    return res.status(401).send({ message: "unauthorized access" });
+  }
+};
+
+//Mongo bd url
 const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASSWORD}@cluster0.cjsthkf.mongodb.net/?appName=Cluster0`;
 
+//Mongo bd client
 const client = new MongoClient(uri, {
   serverApi: {
     version: ServerApiVersion.v1,
@@ -40,8 +72,68 @@ async function run() {
     const zapShiftDB = client.db("zapShiftDB");
     const parcelsCollection = zapShiftDB.collection("parcels");
     const paymentCollection = zapShiftDB.collection("payments");
+    const userCollection = zapShiftDB.collection("users");
+    const riderCollection = zapShiftDB.collection("riders");
 
-    //parcel api
+    //-------------------------user related api's-----------------------
+    app.post("/users", async (req, res) => {
+      const user = req.body;
+      user.role = "user";
+      user.createdAt = new Date();
+
+      const email = user.email;
+      const userExists = await userCollection.findOne({ email });
+
+      if (userExists) {
+        return res.send({ message: "user exists" });
+      }
+
+      const result = await userCollection.insertOne(user);
+      res.send(result);
+    });
+
+    //-------------------------rider related api's-----------------------
+    app.get("/riders", async (req, res) => {
+      const query = {};
+      if (req.query.status) {
+        query.status = req.query.status;
+      }
+      const cursor = riderCollection.find(query);
+      const result = await cursor.toArray();
+      res.send(result);
+    });
+    app.patch("/riders/:id", verifyFBToken, async (req, res) => {
+      const id = req.params.id;
+      const status = req.body.status;
+      const query = { _id: new ObjectId(id) };
+      const updatedDoc = {
+        $set: {
+          status: status,
+        },
+      };
+      const result = await riderCollection.updateOne(query, updatedDoc);
+      if(status ==='approved'){
+        const email = req.body.email;
+        const userQuery = { email };
+        const userUpdate = {
+          $set:{
+            role : 'rider'
+          }
+        };
+        const userResult = await userCollection.updateOne(userQuery,userUpdate);
+      }
+      res.send(result);
+    });
+    app.post("/riders", async (req, res) => {
+      const rider = req.body;
+      rider.status = "pending";
+      rider.role = "rider";
+      rider.createdAt = new Date();
+      const result = await riderCollection.insertOne(rider);
+      res.send(result);
+    });
+
+    //-------------------------parcel related api's-----------------------
     app.get("/parcels", async (req, res) => {
       const query = {};
       const { email } = req.query;
@@ -82,7 +174,7 @@ async function run() {
         line_items: [
           {
             price_data: {
-              currency: "BDT",
+              currency: "USD",
               unit_amount: amount,
               product_data: {
                 name: `Please pay for : ${paymentInfo.parcelName}`,
@@ -188,13 +280,20 @@ async function run() {
       res.send({ success: false });
     });
     //payment data get & show ui with user email
-    app.get("/payments", async (req, res) => {
+    app.get("/payments", verifyFBToken, async (req, res) => {
       const email = req.query.email;
       const query = {};
+
+      // console.log('headers',req.headers);
       if (email) {
         query.customerEmail = email;
+
+        //check email address
+        if (email !== req.decoded_email) {
+          return res.status(403).send({ message: "forbidden access" });
+        }
       }
-      const cursor = paymentCollection.find(query);
+      const cursor = paymentCollection.find(query).sort({ paidAt: -1 });
       const result = await cursor.toArray();
       res.send(result);
     });
