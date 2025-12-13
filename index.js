@@ -75,7 +75,48 @@ async function run() {
     const userCollection = zapShiftDB.collection("users");
     const riderCollection = zapShiftDB.collection("riders");
 
+    //middleware admin before allowing admin activity
+    // must be user after verifyFBToken middleware
+    const verifyAdmin = async (req, res, next) => {
+      const email = req.decoded_email;
+      const query = { email };
+      const user = await userCollection.findOne(query);
+      if (!user || user.role !== "admin") {
+        return res.status(403).send({ message: "forbidden access" });
+      }
+      next();
+    };
+
     //-------------------------user related api's-----------------------
+    app.get("/users", verifyFBToken, async (req, res) => {
+      //search functionality start here
+      const searchUser = req.query.searchUser;
+      const query = {};
+      if (searchUser) {
+        //system 1 only name search------
+        // query.displayName = { $regex: searchUser, $options: "i" };
+
+        //system 2 name or email or other search------
+        query.$or = [
+          { displayName: { $regex: searchUser, $options: "i" } },
+          { email: { $regex: searchUser, $options: "i" } },
+        ];
+      }
+      const cursor = userCollection
+        .find(query)
+        .sort({ createdAt: -1 })
+        .limit(4);
+      //search functionality end here
+      const result = await cursor.toArray();
+      res.send(result);
+    });
+    app.get("/users/:id", async (req, res) => {});
+    app.get("/users/:email/role", async (req, res) => {
+      const email = req.params.email;
+      const query = { email };
+      const user = await userCollection.findOne(query);
+      res.send({ role: user?.role || "user" });
+    });
     app.post("/users", async (req, res) => {
       const user = req.body;
       user.role = "user";
@@ -91,6 +132,24 @@ async function run() {
       const result = await userCollection.insertOne(user);
       res.send(result);
     });
+
+    app.patch(
+      "/users/:id/role",
+      verifyFBToken,
+      verifyAdmin,
+      async (req, res) => {
+        const id = req.params.id;
+        const roleInfo = req.body;
+        const query = { _id: new ObjectId(id) };
+        const updatedDoc = {
+          $set: {
+            role: roleInfo.role,
+          },
+        };
+        const result = await userCollection.updateOne(query, updatedDoc);
+        res.send(result);
+      }
+    );
 
     //-------------------------rider related api's-----------------------
     app.get("/riders", async (req, res) => {
@@ -112,15 +171,18 @@ async function run() {
         },
       };
       const result = await riderCollection.updateOne(query, updatedDoc);
-      if(status ==='approved'){
+      if (status === "approved") {
         const email = req.body.email;
         const userQuery = { email };
         const userUpdate = {
-          $set:{
-            role : 'rider'
-          }
+          $set: {
+            role: "rider",
+          },
         };
-        const userResult = await userCollection.updateOne(userQuery,userUpdate);
+        const userResult = await userCollection.updateOne(
+          userQuery,
+          userUpdate
+        );
       }
       res.send(result);
     });
